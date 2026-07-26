@@ -1,0 +1,10 @@
+version: 2
+
+models:
+  - name: order_summary_daily
+    description: "Daily summary of order volume, revenue, and new customer signups."
+    columns:
+      - name: order_date
+        data_tests:
+          - unique
+          - not_null

@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: customers
+    description: "Incrementally loaded customers, keyed by customer_id."
+    config:
+      contract:
+        enforced: true
+      on_schema_change: fail
+    columns:
+      - name: customer_id
+        data_type: integer
+        data_tests:
+          - unique
+          - not_null
+      - name: first_name
+        data_type: text
+      - name: last_name
+        data_type: text
+      - name: email
+        data_type: text
+      - name: signup_date
+        data_type: date
+
+  - name: orders
+    description: "Incrementally loaded orders, keyed by order_id."
+    config:
+      contract:
+        enforced: true
+      on_schema_change: fail
+    columns:
+      - name: order_id
+        data_type: integer
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: order_date
+        data_type: date
+      - name: amount
+        data_type: numeric(10,2)
+      - name: status
+        data_type: text
