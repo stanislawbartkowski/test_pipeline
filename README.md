@@ -6,14 +6,20 @@ This project simulates and models a simple orders pipeline:
 
 - `scripts/generate_daily_data.py` generates one day's worth of random
   `customer` and `order` rows and inserts them into the `raw` schema of
-  the `test_pipeline` postgres target. Each run picks up where the last
+  either the postgres or duckdb target. Each run picks up where the last
   one left off: it looks at `MAX(order_date)` already in `raw."order"`
   and generates data for the following day (or for today, if no data
   exists yet). Run it with the project's venv:
 
   ```
-  .venv/bin/python scripts/generate_daily_data.py
+  .venv/bin/python scripts/generate_daily_data.py --target postgres
+  .venv/bin/python scripts/generate_daily_data.py --target duckdb
   ```
+
+  `--target` defaults to `postgres` (or `$DB_TARGET` if set). The duckdb
+  target writes to the local file set by `$DUCKDB_PATH` (default
+  `test_pipeline.duckdb`), matching the `dev-duckdb` output in
+  `profiles.yml`.
 
 - `models/staging/raw/` defines the `raw` source (`customer` and
   `order`) and thin staging models (`stg_customer`, `stg_order`) on
