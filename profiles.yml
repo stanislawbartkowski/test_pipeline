@@ -16,3 +16,14 @@ test_pipeline:
       path: "{{ env_var('DUCKDB_PATH', 'test_pipeline.duckdb') }}"
       schema: orders
       threads: 4
+
+    dev-spark:
+      type: spark
+      method: session
+      schema: orders
+      host: "NA"
+      threads: 4
+      server_side_parameters:
+        "spark.remote": "sc://localhost:15002"
+        "spark.sql.sources.partitionOverwriteMode": "dynamic"
+

@@ -7,3 +7,7 @@ logs/
 __pycache__/
 *.duckdb
 .user.yml
+metastore_db/
+spark-warehouse/
+
+derby.log

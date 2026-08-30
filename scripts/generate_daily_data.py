@@ -1,6 +1,6 @@
 """
 Generate one day's worth of random customer/order data into the
-'raw' schema of the 'test_pipeline' postgres or duckdb target.
+'raw' schema of the 'test_pipeline' postgres, duckdb, or spark target.
 
 The generated day is always (last existing order date) + 1 day.
 If no orders exist yet, the generated day is (today - 1) + 1 day = today.
@@ -9,12 +9,14 @@ Connection settings are read from the environment (see .env.example).
 Run with the project's venv, e.g.:
     .venv/bin/python scripts/generate_daily_data.py --target postgres
     .venv/bin/python scripts/generate_daily_data.py --target duckdb
+    .venv/bin/python scripts/generate_daily_data.py --target spark
 """
 
 import argparse
 import os
 import random
 from datetime import date, timedelta
+from decimal import Decimal
 
 from dotenv import load_dotenv
 
@@ -44,7 +46,7 @@ def parse_args():
     )
     parser.add_argument(
         "--target",
-        choices=["postgres", "duckdb"],
+        choices=["postgres", "duckdb", "spark"],
         default=os.environ.get("DB_TARGET", "postgres"),
         help="Database backend to write to (default: postgres, or $DB_TARGET)",
     )
@@ -68,6 +70,101 @@ def connect_duckdb():
 
     path = os.environ.get("DUCKDB_PATH", "test_pipeline.duckdb")
     return duckdb.connect(path)
+
+
+def connect_spark():
+    from pyspark.sql import SparkSession
+
+    # Must match the `spark.remote` used by the dev-spark target in profiles.yml,
+    # otherwise this writes into a different local session than dbt reads from.
+    remote = os.environ.get("SPARK_REMOTE", "sc://localhost:15002")
+    return SparkSession.builder.remote(remote).enableHiveSupport().getOrCreate()
+
+
+def ensure_schema_spark(spark):
+    spark.sql(f"CREATE DATABASE IF NOT EXISTS {SCHEMA}")
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {SCHEMA}.customer (
+            customer_id INT,
+            first_name STRING,
+            last_name STRING,
+            email STRING,
+            signup_date DATE
+        ) USING PARQUET
+    """)
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {SCHEMA}.`order` (
+            order_id INT,
+            customer_id INT,
+            order_date DATE,
+            amount DECIMAL(10, 2),
+            status STRING
+        ) USING PARQUET
+    """)
+
+
+def get_next_day_spark(spark):
+    row = spark.sql(f"SELECT MAX(order_date) AS max_date FROM {SCHEMA}.`order`").collect()[0]
+    last_day = row["max_date"]
+    if last_day is None:
+        last_day = date.today() - timedelta(days=1)
+    return last_day + timedelta(days=1)
+
+
+def next_id_spark(spark, table_ref, id_col):
+    row = spark.sql(f"SELECT MAX({id_col}) AS max_id FROM {SCHEMA}.{table_ref}").collect()[0]
+    return (row["max_id"] or 0) + 1
+
+
+def create_customers_spark(spark, target_day):
+    n = random.randint(*NEW_CUSTOMERS_PER_DAY)
+    next_id = next_id_spark(spark, "customer", "customer_id")
+    rows = []
+    new_ids = []
+    for i in range(n):
+        first_name = random.choice(FIRST_NAMES)
+        last_name = random.choice(LAST_NAMES)
+        customer_id = next_id + i
+        rows.append((
+            customer_id,
+            first_name,
+            last_name,
+            random_email(first_name, last_name, customer_id),
+            target_day,
+        ))
+        new_ids.append(customer_id)
+
+    df = spark.createDataFrame(
+        rows,
+        schema="customer_id INT, first_name STRING, last_name STRING, "
+        "email STRING, signup_date DATE",
+    )
+    df.write.insertInto(f"{SCHEMA}.customer")
+    return new_ids
+
+
+def create_orders_spark(spark, target_day):
+    customer_ids = [
+        row["customer_id"]
+        for row in spark.sql(f"SELECT customer_id FROM {SCHEMA}.customer").collect()
+    ]
+
+    n = random.randint(*ORDERS_PER_DAY)
+    next_id = next_id_spark(spark, "`order`", "order_id")
+    rows = []
+    for i in range(n):
+        customer_id = random.choice(customer_ids)
+        amount = Decimal(str(round(random.uniform(5, 500), 2)))
+        status = random.choice(ORDER_STATUSES)
+        rows.append((next_id + i, customer_id, target_day, amount, status))
+
+    df = spark.createDataFrame(
+        rows,
+        schema="order_id INT, customer_id INT, order_date DATE, "
+        "amount DECIMAL(10,2), status STRING",
+    )
+    df.write.insertInto(f"{SCHEMA}.`order`")
+    return n
 
 
 def ensure_schema(cur, target):
@@ -164,6 +261,19 @@ def create_orders(cur, target_day, param):
 
 def main():
     args = parse_args()
+
+    if args.target == "spark":
+        spark = connect_spark()
+        ensure_schema_spark(spark)
+        target_day = get_next_day_spark(spark)
+        new_customer_ids = create_customers_spark(spark, target_day)
+        order_count = create_orders_spark(spark, target_day)
+        print(
+            f"[spark] Generated data for {target_day}: "
+            f"{len(new_customer_ids)} new customers, {order_count} orders"
+        )
+        return
+
     param = "%s" if args.target == "postgres" else "?"
     conn = connect_postgres() if args.target == "postgres" else connect_duckdb()
     try:
