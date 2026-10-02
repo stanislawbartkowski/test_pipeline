@@ -1,29 +1,13 @@
 test_pipeline:
-  target: dev-postgres
+  target: dev-spark
   outputs:
-    dev-postgres:
-      type: postgres
-      host: "{{ env_var('PGHOST', 'thinkde') }}"
-      port: "{{ env_var('PGPORT', '5432') | as_number }}"
-      dbname: "{{ env_var('PGDATABASE', 'orderdata') }}"
-      user: "{{ env_var('PGUSER', 'dbt') }}"
-      password: "{{ env_var('PGPASSWORD') }}"
-      schema: orders
-      threads: 4
-
-    dev-duckdb:
-      type: duckdb
-      path: "{{ env_var('DUCKDB_PATH', 'test_pipeline.duckdb') }}"
-      schema: orders
-      threads: 4
-
     dev-spark:
       type: spark
-      method: session
-      schema: orders
-      host: "NA"
+      method: spark-connect
+      # dbt 2 appends "/" to sc://<host>, which its URL parser rejects unless a
+      # ";key=value" parameter follows, so the port and a user_id live in host.
+      host: "{{ env_var('SPARK_CONNECT_HOST', 'localhost:15002') }}/;user_id=dbt"
+      schema: test_pipeline_orders
       threads: 4
       server_side_parameters:
-        "spark.remote": "sc://localhost:15002"
         "spark.sql.sources.partitionOverwriteMode": "dynamic"
-

@@ -1,18 +1,17 @@
 {{
     config(
         materialized='incremental',
-        unique_key='order_id'
+        incremental_strategy='insert_overwrite',
+        file_format='parquet',
+        partition_by=['order_date']
     )
 }}
 
 select
     order_id,
     customer_id,
-    order_date,
     amount,
-    status
+    status,
+    order_date
 from {{ ref('stg_order') }}
 
-{% if is_incremental() %}
-where order_date > (select max(order_date) from {{ this }})
-{% endif %}

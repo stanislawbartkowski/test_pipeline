@@ -5,31 +5,38 @@ Welcome to your new dbt project!
 This project simulates and models a simple orders pipeline:
 
 - `scripts/generate_daily_data.py` generates one day's worth of random
-  `customer` and `order` rows and inserts them into the `raw` schema of
-  either the postgres or duckdb target. Each run picks up where the last
-  one left off: it looks at `MAX(order_date)` already in `raw."order"`
-  and generates data for the following day (or for today, if no data
-  exists yet). Run it with the project's venv:
+  `customer` and `order` rows into the `test_pipeline_raw` database on the
+  Spark Connect server. `order` is replaced on every run, so it only holds
+  the day just generated; `customer` accumulates. By default it generates
+  the day after the one currently in `test_pipeline_raw.order` (or today,
+  if it's empty). Run it with the project's venv:
 
   ```
-  .venv/bin/python scripts/generate_daily_data.py --target postgres
-  .venv/bin/python scripts/generate_daily_data.py --target duckdb
-  .venv/bin/python scripts/generate_daily_data.py --target spark
+  .venv/bin/python scripts/generate_daily_data.py
+  .venv/bin/python scripts/generate_daily_data.py --date 2026-09-30
   ```
 
-  `--target` defaults to `postgres` (or `$DB_TARGET` if set). The duckdb
-  target writes to the local file set by `$DUCKDB_PATH` (default
-  `test_pipeline.duckdb`), matching the `dev-duckdb` output in
-  `profiles.yml`. The spark target writes to the `raw` database on the
-  shared Spark Connect server (see "Spark target" below) and must match
-  the `spark.remote` URL used by `dev-spark` in `profiles.yml`
-  (`$SPARK_REMOTE`, default `sc://localhost:15002`).
+  `--date` generates a specific day instead. Order IDs are derived from
+  the date (days since 1970-01-01 × 1000 + n), so they're unique across
+  days and re-generating a day reuses its IDs. Backfilled customers (a
+  `--date` earlier than the latest `signup_date` in the `customers` mart)
+  are skipped by the incremental `customers` model — run
+  `dbt build --full-refresh -s customers` afterwards.
 
-- `models/staging/raw/` defines the `raw` source (`customer` and
+  It connects to `sc://$SPARK_CONNECT_HOST` (default `localhost:15002`),
+  the same server the `dev-spark` target in `profiles.yml` uses.
+
+- `models/staging/raw/` defines the `raw` source (database `test_pipeline_raw`; tables `customer` and
   `order`) and thin staging models (`stg_customer`, `stg_order`) on
   top of it.
-- `models/marts/` contains incremental models (`customers`, `orders`)
-  that load new rows on each run based on `signup_date`/`order_date`.
+- `models/marts/` contains incremental models. `customers` merges new
+  rows by `customer_id` based on `signup_date`. `orders` is a parquet
+  table partitioned by `order_date` using the `insert_overwrite`
+  strategy: each run replaces the partitions for the dates present in
+  `test_pipeline_raw.order` (i.e. the last generated day) and leaves
+  every other day untouched.
+  **Don't full-refresh `orders`**: raw only holds one day, so a full
+  refresh would rebuild the mart from that day alone and lose the rest.
 - `models/marts/analytics/order_summary_daily` aggregates `orders` and
   `customers` into a daily summary (order count, revenue, distinct and
   new customers).
@@ -43,13 +50,33 @@ incrementally load and re-aggregate it:
 .venv/bin/dbt test
 ```
 
+### dbt version
+
+The project runs on **dbt 2**, installed into the project venv from
+`requirements.txt` (the `dbt` PyPI package downloads the prebuilt engine
+wheel from dbt Labs' CDN at install time):
+
+```
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Spark is still an *experimental* adapter
+in dbt 2, so `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` must be set (it's in
+`.env.example`; copy that to `.env`, which both dbt and the generator script load automatically).
+
+dbt 2's Spark adapter connects with `method: spark-connect`. It builds the
+URL as `sc://<host>/`, and its own parser rejects that trailing `/` unless
+a `;key=value` parameter follows — which is why `profiles.yml` puts the
+port and `;user_id=dbt` inside `host`. Keep that suffix if you change the
+host.
+
 ### Spark target
 
-`dev-spark` in `profiles.yml` connects via `method: session` to a local
-**Spark Connect server**, not an ephemeral in-process session. The server
-must already be running before `dbt run`/`build --target dev-spark` or
-`generate_daily_data.py --target spark` will work — otherwise you'll get
-connection errors trying to reach `sc://localhost:15002`.
+`dev-spark` in `profiles.yml` connects to a local **Spark Connect
+server**. The server must already be running before `dbt run`/`build` or
+`generate_daily_data.py` will work — otherwise you'll get connection
+errors trying to reach `sc://localhost:15002`.
 
 Start/stop it with the wrapper scripts in `~/.local/bin`:
 
@@ -75,19 +102,10 @@ The server is shared: other databases (`analytics`, `orders`,
 it from other work. Restarting it is disruptive to anyone else using it —
 check before stopping it.
 
-Because dbt-spark's `session` method resolves the connection target from
-PySpark's own defaults (not from `profiles.yml`'s `spark.remote` alone),
-any other Spark/PySpark process you start manually on this host — the
-generator script included — must connect to the same
-`sc://localhost:15002` URL, or it will silently create/read data in a
-different local session than dbt uses.
-
-Model contracts under `models/marts/` use
-`{{ 'string' if target.type == 'spark' else 'text' }}` for string
-columns instead of a bare `text` literal, since Spark SQL doesn't
-recognize `text` as a type name (it wants `string`) while Postgres and
-DuckDB both accept `text`. Keep new contracted string columns consistent
-with this pattern.
+Any other Spark/PySpark process you start manually on this host — the
+generator script included — must connect to the same server
+(`$SPARK_CONNECT_HOST`), or it will create/read data somewhere other
+than where dbt does.
 
 ### Using the starter project
 

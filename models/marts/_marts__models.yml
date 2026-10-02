@@ -14,16 +14,16 @@ models:
           - unique
           - not_null
       - name: first_name
-        data_type: "{{ 'string' if target.type == 'spark' else 'text' }}"
+        data_type: string
       - name: last_name
-        data_type: "{{ 'string' if target.type == 'spark' else 'text' }}"
+        data_type: string
       - name: email
-        data_type: "{{ 'string' if target.type == 'spark' else 'text' }}"
+        data_type: string
       - name: signup_date
         data_type: date
 
   - name: orders
-    description: "Incrementally loaded orders, keyed by order_id."
+    description: "Incrementally loaded orders, partitioned by order_date; each run overwrites the partitions it reloads."
     config:
       contract:
         enforced: true
@@ -38,9 +38,9 @@ models:
         data_type: integer
         data_tests:
           - not_null
-      - name: order_date
-        data_type: date
       - name: amount
         data_type: decimal(10,2)
       - name: status
-        data_type: "{{ 'string' if target.type == 'spark' else 'text' }}"
+        data_type: string
+      - name: order_date
+        data_type: date

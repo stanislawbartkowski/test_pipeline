@@ -33,5 +33,5 @@ select
     order_agg.avg_order_amount,
     coalesce(new_customers.new_customer_count, 0) as new_customer_count
 from order_agg
-left join new_customers using (order_date)
+left join new_customers on order_agg.order_date = new_customers.order_date
 order by order_agg.order_date

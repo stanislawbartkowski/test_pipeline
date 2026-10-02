@@ -5,9 +5,9 @@ logs/
 .env
 .venv/
 __pycache__/
-*.duckdb
 .user.yml
 metastore_db/
 spark-warehouse/
 
 derby.log
+dbt_internal_packages/
