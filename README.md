@@ -9,11 +9,11 @@ This project simulates and models a simple orders pipeline:
   Spark Connect server. `order` is replaced on every run, so it only holds
   the day just generated; `customer` accumulates. By default it generates
   the day after the one currently in `test_pipeline_raw.order` (or today,
-  if it's empty). Run it with the project's venv:
+  if it's empty). Run it through uv:
 
   ```
-  .venv/bin/python scripts/generate_daily_data.py
-  .venv/bin/python scripts/generate_daily_data.py --date 2026-09-30
+  uv run python scripts/generate_daily_data.py
+  uv run python scripts/generate_daily_data.py --date 2026-09-30
   ```
 
   `--date` generates a specific day instead. Order IDs are derived from
@@ -45,21 +45,26 @@ A typical workflow is: generate a new day of raw data, then run dbt to
 incrementally load and re-aggregate it:
 
 ```
-.venv/bin/python scripts/generate_daily_data.py
-.venv/bin/dbt run
-.venv/bin/dbt test
+uv run python scripts/generate_daily_data.py
+uv run dbt run
+uv run dbt test
 ```
 
 ### dbt version
 
-The project runs on **dbt 2**, installed into the project venv from
-`requirements.txt` (the `dbt` PyPI package downloads the prebuilt engine
-wheel from dbt Labs' CDN at install time):
+The project runs on **dbt 2** and is managed with
+[uv](https://docs.astral.sh/uv/). Dependencies are declared in
+`pyproject.toml` and pinned in `uv.lock`; the Python version is in
+`.python-version`. To create or update the `.venv`:
 
 ```
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+uv sync
 ```
+
+(The `dbt` PyPI package downloads the prebuilt engine wheel from dbt
+Labs' CDN at install time.) Use `uv run <cmd>` to run anything in the
+project environment. To bump a dependency, edit its pin in
+`pyproject.toml` and run `uv lock`.
 
 Spark is still an *experimental* adapter
 in dbt 2, so `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` must be set (it's in

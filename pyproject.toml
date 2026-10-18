@@ -1,0 +1,14 @@
+[project]
+name = "test-pipeline"
+version = "1.0.0"
+description = "dbt orders pipeline on Spark Connect with a raw data generator"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "dbt==2.0.8",
+    "pyspark-client==4.2.0",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
