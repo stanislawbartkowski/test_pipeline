@@ -112,6 +112,13 @@ generator script included — must connect to the same server
 (`$SPARK_CONNECT_HOST`), or it will create/read data somewhere other
 than where dbt does.
 
+### Lineage (OpenLineage)
+
+Lineage is captured by the OpenLineage Spark listener on the Spark Connect
+server and viewed in Marquez (`docker compose up -d`, then
+`scripts/start_spark_connect_server.sh`). See [OPENLINEAGE.md](OPENLINEAGE.md)
+for setup, configuration and limitations.
+
 ### Using the starter project
 
 Try running the following commands:
