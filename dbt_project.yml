@@ -21,3 +21,20 @@ snapshot-paths: ["snapshots"]
 clean-targets:         # directories to be removed by `dbt clean`
   - "target"
   - "dbt_packages"
+
+models:
+  test_pipeline:
+    marts:
+      # Managed Iceberg v3 tables on Databricks only; the local Spark Connect
+      # server (dev-spark) can't create Iceberg tables.
+      +table_format: "{{ 'iceberg' if target.type == 'databricks' else none }}"
+      +tblproperties: "{{ {'format-version': '3'} if target.type == 'databricks' else {} }}"
+
+flags:
+  # Required by macros/apply_tblproperties.sql: when this is on, the override
+  # drops the UniForm properties (delta.enableIcebergCompatV2, ...) that dbt
+  # 2.0.20 adds on incremental runs and managed Iceberg tables reject.
+  # Without it, the first build works but every incremental run fails.
+  # (dbt 2.0.20 creates USING ICEBERG tables for table_format: iceberg
+  # either way.)
+  use_managed_iceberg: true

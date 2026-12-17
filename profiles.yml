@@ -1,13 +1,23 @@
 test_pipeline:
-  target: dev-spark
+  target: dev-databricks
   outputs:
     dev-spark:
       type: spark
       method: spark-connect
-      # dbt 2 appends "/" to sc://<host>, which its URL parser rejects unless a
-      # ";key=value" parameter follows, so the port and a user_id live in host.
-      host: "{{ env_var('SPARK_CONNECT_HOST', 'localhost:15002') }}/;user_id=dbt"
+      host: "{{ env_var('SPARK_CONNECT_HOST', 'localhost:15002') }}"
       schema: test_pipeline_orders
       threads: 4
       server_side_parameters:
         "spark.sql.sources.partitionOverwriteMode": "dynamic"
+
+    dev-databricks:
+      type: databricks
+      # Workspace hostname only, without https:// (e.g. dbc-xxxx.cloud.databricks.com).
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      # SQL warehouse: Connection details -> HTTP path (/sql/1.0/warehouses/<id>).
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      # Personal access token; keep it in .env, never in this file.
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'users') }}"
+      schema: "{{ env_var('DATABRICKS_SCHEMA') }}"
+      threads: 4

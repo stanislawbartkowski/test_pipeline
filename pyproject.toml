@@ -5,7 +5,8 @@ description = "dbt orders pipeline on Spark Connect with a raw data generator"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "dbt==2.0.8",
+    "databricks-sql-connector==4.11.0",
+    "dbt==2.0.20",
     "pyspark-client==4.2.0",
     "python-dotenv==1.2.4",
 ]

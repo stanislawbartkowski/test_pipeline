@@ -1,6 +1,14 @@
 """
 Generate one day's worth of random customer/order data into the
-'test_pipeline_raw' database of the 'test_pipeline' Spark target.
+'test_pipeline_raw' schema that the dbt `raw` source reads from.
+
+Two targets, matching the dbt targets in profiles.yml:
+
+  dev-spark       the local Spark Connect server (SPARK_CONNECT_HOST);
+                  tables are parquet in database test_pipeline_raw.
+  dev-databricks  the Databricks SQL warehouse dbt uses (DATABRICKS_HOST,
+                  DATABRICKS_HTTP_PATH, DATABRICKS_TOKEN); tables are Delta in
+                  <DATABRICKS_CATALOG>.test_pipeline_raw.
 
 By default the generated day is (last existing order date) + 1 day, or
 today if no orders exist yet. Pass --date to generate a specific day instead.
@@ -12,8 +20,9 @@ looking at earlier data, and re-generating a day reuses that day's IDs.
 
 Connection settings are read from the environment (see .env.example).
 Run with the project's venv, e.g.:
-    .venv/bin/python scripts/generate_daily_data.py
-    .venv/bin/python scripts/generate_daily_data.py --date 2026-09-30
+    uv run python scripts/generate_daily_data.py
+    uv run python scripts/generate_daily_data.py --target dev-databricks
+    uv run python scripts/generate_daily_data.py --date 2026-09-30
 """
 
 import argparse
@@ -27,6 +36,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 SCHEMA = "test_pipeline_raw"
+TARGETS = ("dev-spark", "dev-databricks")
 
 FIRST_NAMES = [
     "James", "Mary", "Robert", "Patricia", "John", "Jennifer", "Michael",
@@ -44,6 +54,15 @@ NEW_CUSTOMERS_PER_DAY = (2, 6)
 ORDERS_PER_DAY = (10, 25)
 EPOCH = date(1970, 1, 1)
 
+CUSTOMER_COLUMNS = (
+    "customer_id INT, first_name STRING, last_name STRING, "
+    "email STRING, signup_date DATE"
+)
+ORDER_COLUMNS = (
+    "order_id INT, customer_id INT, order_date DATE, "
+    "amount DECIMAL(10,2), status STRING"
+)
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Generate one day of raw customer/order data.")
@@ -52,60 +71,138 @@ def parse_args():
         type=date.fromisoformat,
         help="Day to generate (YYYY-MM-DD). Default: the day after the latest order date.",
     )
+    parser.add_argument(
+        "--target",
+        choices=TARGETS,
+        default="dev-spark",
+        help="Where to write, named after the dbt target that reads it. Default: dev-spark.",
+    )
     return parser.parse_args()
 
 
-def connect():
-    from pyspark.sql import SparkSession
+class SparkBackend:
+    """Local Spark Connect server; parquet tables in database test_pipeline_raw."""
 
-    # Must match the host used by the dev-spark target in profiles.yml,
-    # otherwise this writes into a different server than dbt reads from.
-    host = os.environ.get("SPARK_CONNECT_HOST", "localhost:15002")
-    return SparkSession.builder.remote(f"sc://{host}").getOrCreate()
+    table_format = "PARQUET"
+
+    def __init__(self):
+        from pyspark.sql import SparkSession
+
+        # Must match the host used by the dev-spark target in profiles.yml,
+        # otherwise this writes into a different server than dbt reads from.
+        host = os.environ.get("SPARK_CONNECT_HOST", "localhost:15002")
+        self.spark = SparkSession.builder.remote(f"sc://{host}").getOrCreate()
+        self.schema = SCHEMA
+
+    def execute(self, sql):
+        self.spark.sql(sql)
+
+    def query(self, sql):
+        return [row.asDict() for row in self.spark.sql(sql).collect()]
+
+    def insert(self, table, columns, rows, overwrite=False):
+        df = self.spark.createDataFrame(rows, schema=columns)
+        df.write.insertInto(table, overwrite=overwrite)
+
+    def close(self):
+        pass
 
 
-def ensure_schema(spark):
-    spark.sql(f"CREATE DATABASE IF NOT EXISTS {SCHEMA}")
-    spark.sql(f"""
-        CREATE TABLE IF NOT EXISTS {SCHEMA}.customer (
+class DatabricksBackend:
+    """Databricks SQL warehouse; Delta tables in <catalog>.test_pipeline_raw."""
+
+    table_format = "DELTA"
+
+    def __init__(self):
+        from databricks import sql
+
+        # Same settings as the dev-databricks target in profiles.yml, so this
+        # writes where dbt reads from.
+        self.connection = sql.connect(
+            server_hostname=os.environ["DATABRICKS_HOST"],
+            http_path=os.environ["DATABRICKS_HTTP_PATH"],
+            access_token=os.environ["DATABRICKS_TOKEN"],
+        )
+        catalog = os.environ.get("DATABRICKS_CATALOG", "users")
+        self.schema = f"`{catalog}`.{SCHEMA}"
+
+    def execute(self, sql):
+        with self.connection.cursor() as cursor:
+            cursor.execute(sql)
+
+    def query(self, sql):
+        with self.connection.cursor() as cursor:
+            cursor.execute(sql)
+            return [row.asDict() for row in cursor.fetchall()]
+
+    def insert(self, table, columns, rows, overwrite=False):
+        # One multi-row INSERT instead of a round trip per row. Every value is
+        # generated by this script, so rendering literals is safe.
+        values = ",\n".join(
+            "(" + ", ".join(_sql_literal(v) for v in row) + ")" for row in rows
+        )
+        verb = "INSERT OVERWRITE" if overwrite else "INSERT INTO"
+        self.execute(f"{verb} {table} VALUES\n{values}")
+
+    def close(self):
+        self.connection.close()
+
+
+def _sql_literal(value):
+    if isinstance(value, str):
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if isinstance(value, date):
+        return f"DATE'{value.isoformat()}'"
+    if isinstance(value, Decimal):
+        return f"CAST('{value}' AS DECIMAL(10, 2))"
+    return str(value)
+
+
+def connect(target):
+    return DatabricksBackend() if target == "dev-databricks" else SparkBackend()
+
+
+def ensure_schema(db):
+    db.execute(f"CREATE SCHEMA IF NOT EXISTS {db.schema}")
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {db.schema}.customer (
             customer_id INT,
             first_name STRING,
             last_name STRING,
             email STRING,
             signup_date DATE
-        ) USING PARQUET
+        ) USING {db.table_format}
     """)
-    spark.sql(f"""
-        CREATE TABLE IF NOT EXISTS {SCHEMA}.`order` (
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {db.schema}.`order` (
             order_id INT,
             customer_id INT,
             order_date DATE,
             amount DECIMAL(10, 2),
             status STRING
-        ) USING PARQUET
+        ) USING {db.table_format}
     """)
 
 
-def get_next_day(spark):
-    row = spark.sql(f"SELECT MAX(order_date) AS max_date FROM {SCHEMA}.`order`").collect()[0]
-    last_day = row["max_date"]
+def get_next_day(db):
+    last_day = db.query(f"SELECT MAX(order_date) AS max_date FROM {db.schema}.`order`")[0]["max_date"]
     if last_day is None:
         last_day = date.today() - timedelta(days=1)
     return last_day + timedelta(days=1)
 
 
-def next_id(spark, table_ref, id_col):
-    row = spark.sql(f"SELECT MAX({id_col}) AS max_id FROM {SCHEMA}.{table_ref}").collect()[0]
-    return (row["max_id"] or 0) + 1
+def next_id(db, table_ref, id_col):
+    max_id = db.query(f"SELECT MAX({id_col}) AS max_id FROM {db.schema}.{table_ref}")[0]["max_id"]
+    return (max_id or 0) + 1
 
 
 def random_email(first_name, last_name, customer_id):
     return f"{first_name.lower()}.{last_name.lower()}{customer_id}@example.com"
 
 
-def create_customers(spark, target_day):
+def create_customers(db, target_day):
     n = random.randint(*NEW_CUSTOMERS_PER_DAY)
-    first_id = next_id(spark, "customer", "customer_id")
+    first_id = next_id(db, "customer", "customer_id")
     rows = []
     new_ids = []
     for i in range(n):
@@ -121,22 +218,17 @@ def create_customers(spark, target_day):
         ))
         new_ids.append(customer_id)
 
-    df = spark.createDataFrame(
-        rows,
-        schema="customer_id INT, first_name STRING, last_name STRING, "
-        "email STRING, signup_date DATE",
-    )
-    df.write.insertInto(f"{SCHEMA}.customer")
+    db.insert(f"{db.schema}.customer", CUSTOMER_COLUMNS, rows)
     return new_ids
 
 
-def create_orders(spark, target_day):
+def create_orders(db, target_day):
     customer_ids = [
         row["customer_id"]
-        for row in spark.sql(
-            f"SELECT customer_id FROM {SCHEMA}.customer "
+        for row in db.query(
+            f"SELECT customer_id FROM {db.schema}.customer "
             f"WHERE signup_date <= DATE'{target_day.isoformat()}'"
-        ).collect()
+        )
     ]
 
     n = random.randint(*ORDERS_PER_DAY)
@@ -148,24 +240,22 @@ def create_orders(spark, target_day):
         status = random.choice(ORDER_STATUSES)
         rows.append((first_id + i, customer_id, target_day, amount, status))
 
-    df = spark.createDataFrame(
-        rows,
-        schema="order_id INT, customer_id INT, order_date DATE, "
-        "amount DECIMAL(10,2), status STRING",
-    )
-    df.write.insertInto(f"{SCHEMA}.`order`", overwrite=True)
+    db.insert(f"{db.schema}.`order`", ORDER_COLUMNS, rows, overwrite=True)
     return n
 
 
 def main():
     args = parse_args()
-    spark = connect()
-    ensure_schema(spark)
-    target_day = args.date or get_next_day(spark)
-    new_customer_ids = create_customers(spark, target_day)
-    order_count = create_orders(spark, target_day)
+    db = connect(args.target)
+    try:
+        ensure_schema(db)
+        target_day = args.date or get_next_day(db)
+        new_customer_ids = create_customers(db, target_day)
+        order_count = create_orders(db, target_day)
+    finally:
+        db.close()
     print(
-        f"Generated data for {target_day}: "
+        f"Generated data for {target_day} on {args.target}: "
         f"{len(new_customer_ids)} new customers, {order_count} orders"
     )
 
