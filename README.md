@@ -43,11 +43,12 @@ This project simulates and models a simple orders pipeline:
   `order`) and thin staging models (`stg_customer`, `stg_order`) on
   top of it.
 - `models/marts/` contains incremental models. `customers` merges new
-  rows by `customer_id` based on `signup_date`. `orders` is a parquet
-  table partitioned by `order_date` using the `insert_overwrite`
-  strategy: each run replaces the partitions for the dates present in
-  `test_pipeline_raw.order` (i.e. the last generated day) and leaves
-  every other day untouched.
+  rows by `customer_id` based on `signup_date`. Each `orders` run
+  replaces the dates present in `test_pipeline_raw.order` (i.e. the last
+  generated day) and leaves every other day untouched. On `dev-spark`
+  that's `insert_overwrite` on a table partitioned by `order_date`; on
+  `dev-databricks` it's an Iceberg table clustered by `customer_id` and
+  replaced on `order_date` (see [Databricks target](#databricks-target)).
   **Don't full-refresh `orders`**: raw only holds one day, so a full
   refresh would rebuild the mart from that day alone and lose the rest.
 - `models/marts/analytics/order_summary_daily` aggregates `orders` and
@@ -150,11 +151,11 @@ experimental.
 
 ### Spark connection details
 
-dbt 2's Spark adapter connects with `method: spark-connect`. It builds the
-URL as `sc://<host>/`, and its own parser rejects that trailing `/` unless
-a `;key=value` parameter follows — which is why `profiles.yml` puts the
-port and `;user_id=dbt` inside `host`. Keep that suffix if you change the
-host.
+dbt 2's Spark adapter connects with `method: spark-connect` to
+`sc://<host>`, where `host` is `host:port` (from `SPARK_CONNECT_HOST`).
+Don't add anything after the port. dbt 2.0.8 needed a `/;user_id=dbt`
+suffix to work around a URL-parsing bug; 2.0.20 fixed that bug and now
+rejects the suffix (`Could not parse Spark Connect port`).
 
 ### Spark target
 
@@ -224,12 +225,52 @@ Limitations:
   `DATABRICKS_CATALOG`. Fill them with
   `generate_daily_data.py --target dev-databricks`; data generated on the
   Spark Connect server isn't copied over.
-- **`orders` is tuned for open-source Spark.** It uses
-  `file_format='parquet'` with `insert_overwrite`, and relies on the
-  `partitionOverwriteMode=dynamic` setting that only `dev-spark` sets. On
-  Databricks you'd normally use Delta (the default there) and
-  `insert_overwrite`/`replace_where` with Delta semantics. Check this
-  model before relying on it on Databricks.
+
+Iceberg tables:
+
+- On `dev-databricks`, the mart tables `customers` and `orders` are
+  **managed Iceberg v3** tables (`USING ICEBERG`, `'format-version' = '3'`).
+  This is set for the whole `marts` folder in `dbt_project.yml`
+  (`+table_format` / `+tblproperties`), only when
+  `target.type == 'databricks'`; on `dev-spark` they stay plain Spark
+  tables, and views in the folder ignore it. When you switch between
+  targets, pass `--no-partial-parse` once: dbt's partial-parse cache can
+  keep the other target's values. Iceberg v3 on Databricks is in Beta and needs
+  DBR 17.3+; external Iceberg readers need Iceberg 1.9.0+.
+- dbt 2.0.20 creates `table_format='iceberg'` models as native Iceberg
+  tables, not Delta tables with UniForm Iceberg metadata.
+  `dbt_project.yml` also sets the `use_managed_iceberg` flag, which the
+  override below depends on.
+- `macros/apply_tblproperties.sql` overrides the built-in macro. dbt 2.0.20
+  still adds the UniForm properties (`delta.enableIcebergCompatV2`, ...) on
+  every incremental run, and managed Iceberg tables reject them with
+  `MANAGED_ICEBERG_OPERATION_NOT_SUPPORTED`. When `use_managed_iceberg` is
+  on, the override removes them. Without the flag the first build works
+  but every incremental run fails. Delete the override (and the flag) once
+  dbt stops adding them.
+- **Managed Iceberg shim** (`macros/managed_iceberg_shim.sql`). For managed
+  Iceberg models on Databricks, it separates the replace columns from the
+  table layout:
+  - `partition_by` is always the `REPLACE ON` column list for
+    `incremental_strategy='insert_overwrite'`
+    (`INSERT INTO ... REPLACE ON (t.col <=> s.col ...)`).
+  - If `liquid_clustered_by` (or `auto_liquid_cluster=true`) is set, the
+    table is created `CLUSTER BY` those columns and `PARTITIONED BY` is
+    left out. Otherwise it's `PARTITIONED BY` the `partition_by` columns,
+    as before.
+
+  Without the shim, dbt turns `partition_by` into `PARTITIONED BY` (which
+  Databricks rejects together with `CLUSTER BY`) and replaces on
+  `partition_by` + `liquid_clustered_by`. The shim overrides the built-in
+  `partition_cols` and `get_insert_replace_on_sql` macros. Other targets,
+  Delta tables and Iceberg models without clustering render as before.
+  `orders` uses it: `partition_by=['order_date']` (replace column) and, on
+  Databricks, `liquid_clustered_by=['customer_id']`. Adding or changing
+  `liquid_clustered_by` on an existing table is applied with
+  `ALTER TABLE ... CLUSTER BY`; no full refresh is needed.
+- An existing Delta table isn't converted in place. Switching a model to
+  Iceberg needs `--full-refresh`, and the README warning about
+  full-refreshing `orders` (it loses all days but the latest) applies.
 
 ### Lineage (OpenLineage)
 

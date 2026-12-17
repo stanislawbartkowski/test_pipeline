@@ -4,9 +4,7 @@ test_pipeline:
     dev-spark:
       type: spark
       method: spark-connect
-      # dbt 2 appends "/" to sc://<host>, which its URL parser rejects unless a
-      # ";key=value" parameter follows, so the port and a user_id live in host.
-      host: "{{ env_var('SPARK_CONNECT_HOST', 'localhost:15002') }}/;user_id=dbt"
+      host: "{{ env_var('SPARK_CONNECT_HOST', 'localhost:15002') }}"
       schema: test_pipeline_orders
       threads: 4
       server_side_parameters:
